@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { formatWebhookEvent, normalizeWhatsAppId } from '../src/formatters.js';
+import { WhatsAppClientManager } from '../src/waClient.js';
 
 function createMockManager(overrides = {}) {
   return {
@@ -162,6 +163,37 @@ describe('WA-Service Express endpoints', () => {
     );
   });
 
+  it('redirects all outgoing webhook messages to debugOverrideTo when configured', async () => {
+    const waManager = createMockManager();
+    const app = createApp({
+      waManager,
+      webhookSecret: secret,
+      defaultAdminNumber: '6281111111111',
+      debugOverrideTo: '6285888768152',
+    });
+
+    const eventRes = await request(app)
+      .post('/webhook/events')
+      .set('x-wa-webhook-secret', secret)
+      .send({
+        event: 'adoption.ticket_created',
+        to: '089999999999',
+        data: { ticket_code: 'ADP-2026-00001111', cat_name: 'Mochi' },
+      });
+    expect(eventRes.status).toBe(200);
+    expect(waManager.sendMessage).toHaveBeenLastCalledWith(
+      '6285888768152',
+      expect.stringContaining('ADP-2026-00001111')
+    );
+
+    const sendRes = await request(app)
+      .post('/webhook/send')
+      .set('x-wa-webhook-secret', secret)
+      .send({ to: '089999999999', message: 'Halo test' });
+    expect(sendRes.status).toBe(200);
+    expect(waManager.sendMessage).toHaveBeenLastCalledWith('6285888768152', 'Halo test');
+  });
+
   it('renders QR HTML when client is waiting for scan', async () => {
     const waManager = createMockManager({
       getStatus: vi.fn().mockReturnValue({
@@ -201,5 +233,53 @@ describe('WA-Service Express endpoints', () => {
 
     expect(res.status).toBe(503);
     expect(res.body.success).toBe(false);
+  });
+});
+
+describe('WhatsAppClientManager serial paced queue', () => {
+  it('processes concurrent sendMessage calls sequentially in FIFO order without blocking after a failure', async () => {
+    const manager = new WhatsAppClientManager({ sendDelayMs: 5 });
+    const events = [];
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    manager.state = 'ready';
+    manager.client = {
+      getNumberId: vi.fn(async (digits) => ({ _serialized: `${digits}@c.us` })),
+      sendMessage: vi.fn(async (_jid, text) => {
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        events.push(`start:${text}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (text === 'msg-1') {
+          inFlight -= 1;
+          events.push(`fail:${text}`);
+          throw new Error('Temporary send failure');
+        }
+        inFlight -= 1;
+        events.push(`done:${text}`);
+        return { id: { _serialized: `id-${text}` } };
+      }),
+    };
+
+    const results = await Promise.allSettled([
+      manager.sendMessage('081200000001', 'msg-1'),
+      manager.sendMessage('081200000002', 'msg-2'),
+      manager.sendMessage('081200000003', 'msg-3'),
+    ]);
+
+    expect(maxConcurrent).toBe(1);
+    expect(results[0].status).toBe('rejected');
+    expect(results[1].status).toBe('fulfilled');
+    expect(results[2].status).toBe('fulfilled');
+    expect(events).toEqual([
+      'start:msg-1',
+      'fail:msg-1',
+      'start:msg-2',
+      'done:msg-2',
+      'start:msg-3',
+      'done:msg-3',
+    ]);
+    expect(manager.getStatus().pending_queue_count).toBe(0);
   });
 });

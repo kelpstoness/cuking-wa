@@ -75,6 +75,7 @@ Salin `.env.example` menjadi `.env`, lalu sesuaikan variabel berikut:
 | `WA_DEFAULT_ADOPTION_NUMBER` | Tidak | *(kosong)* | Nomor WA fallback khusus event `adoption.*` jika payload `BE` tidak mengirim `to` (fallback ke `WA_DEFAULT_ADMIN_NUMBER` bila kosong) |
 | `WA_SESSION_DIR` | Tidak | `./.wwebjs_auth` | Direktori penyimpanan sesi `LocalAuth` |
 | `WA_CLIENT_ID` | Tidak | `bilik-kucing-admin` | ID sesi client untuk `LocalAuth` |
+| `WA_SEND_DELAY_MS` | Tidak | `1500` | Jeda minimal antar pengiriman pesan berurutan (serial queue, ms) |
 | `PUPPETEER_EXECUTABLE_PATH` | Tidak | *(kosong / comment di lokal)* | Path binary Chromium; di `Dockerfile` sudah diset `/usr/bin/chromium` |
 
 Generate `WA_WEBHOOK_SECRET` acak 64 karakter hex:
