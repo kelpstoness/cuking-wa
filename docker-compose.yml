@@ -8,9 +8,7 @@ services:
     ports:
       - "${PORT:-4000}:4000"
     volumes:
-      - wa_auth_data:/app/.wwebjs_auth
-      - wa_cache_data:/app/.wwebjs_cache
+      - wa_auth_data:/app/.baileys_auth
 
 volumes:
   wa_auth_data:
-  wa_cache_data:
