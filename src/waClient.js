@@ -17,6 +17,12 @@ export class WhatsAppClientManager {
     this.lastError = null;
     this.connectedNumber = null;
     this.client = null;
+
+    const envDelay = Number(process.env.WA_SEND_DELAY_MS);
+    this.sendDelayMs =
+      options.sendDelayMs ?? (Number.isFinite(envDelay) && envDelay >= 0 ? envDelay : 1500);
+    this.sendChain = Promise.resolve();
+    this.pendingQueueCount = 0;
   }
 
   init() {
@@ -96,6 +102,7 @@ export class WhatsAppClientManager {
       qr: this.lastQr,
       qr_generated_at: this.lastQrAt,
       connected_number: this.connectedNumber,
+      pending_queue_count: this.pendingQueueCount,
       last_error: this.lastError,
     };
   }
@@ -114,24 +121,49 @@ export class WhatsAppClientManager {
       throw err;
     }
 
-    // Resolve registered WhatsApp ID so numbers without exact 9/0-prefix match deliver reliably
-    const digits = fallbackJid.replace(/@c\.us$|@g\.us$/, '');
-    let targetJid = fallbackJid;
-    if (!fallbackJid.endsWith('@g.us') && typeof this.client.getNumberId === 'function') {
-      const numberId = await this.client.getNumberId(digits);
-      if (!numberId) {
-        const err = new Error(`Nomor ${digits} tidak terdaftar di WhatsApp`);
-        err.statusCode = 422;
-        throw err;
-      }
-      targetJid = numberId._serialized;
-    }
+    this.pendingQueueCount += 1;
 
-    const result = await this.client.sendMessage(targetJid, text);
-    return {
-      message_id: result?.id?._serialized || null,
-      to: targetJid,
+    const runTask = async () => {
+      try {
+        if (this.state !== 'ready' || !this.client) {
+          const err = new Error(`WhatsApp client belum siap (state: ${this.state})`);
+          err.statusCode = 503;
+          throw err;
+        }
+
+        // Resolve registered WhatsApp ID so numbers without exact 9/0-prefix match deliver reliably
+        const digits = fallbackJid.replace(/@c\.us$|@g\.us$/, '');
+        let targetJid = fallbackJid;
+        if (!fallbackJid.endsWith('@g.us') && typeof this.client.getNumberId === 'function') {
+          const numberId = await this.client.getNumberId(digits);
+          if (!numberId) {
+            const err = new Error(`Nomor ${digits} tidak terdaftar di WhatsApp`);
+            err.statusCode = 422;
+            throw err;
+          }
+          targetJid = numberId._serialized;
+        }
+
+        const result = await this.client.sendMessage(targetJid, text);
+        return {
+          message_id: result?.id?._serialized || null,
+          to: targetJid,
+        };
+      } finally {
+        this.pendingQueueCount = Math.max(0, this.pendingQueueCount - 1);
+      }
     };
+
+    const taskPromise = this.sendChain.then(runTask);
+    this.sendChain = taskPromise
+      .catch(() => {})
+      .then(() =>
+        this.sendDelayMs > 0
+          ? new Promise((resolve) => setTimeout(resolve, this.sendDelayMs))
+          : undefined
+      );
+
+    return taskPromise;
   }
 
   async destroy() {
