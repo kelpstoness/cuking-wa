@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { formatWebhookEvent, normalizeWhatsAppId } from '../src/formatters.js';
+import {
+  formatWebhookEvent,
+  getEventTemplateCount,
+  normalizeWhatsAppId,
+} from '../src/formatters.js';
 import { WhatsAppClientManager } from '../src/waClient.js';
 
 function createMockManager(overrides = {}) {
@@ -17,56 +21,112 @@ function createMockManager(overrides = {}) {
     }),
     sendMessage: vi.fn().mockResolvedValue({
       message_id: 'msg-123',
-      to: '628123456789@c.us',
+      to: '628123456789@s.whatsapp.net',
     }),
     ...overrides,
   };
 }
 
 describe('WA-Service formatters', () => {
-  it('normalizes local 08xx, +62, and 62 numbers into @c.us JID', () => {
-    expect(normalizeWhatsAppId('0812-3456-7890')).toBe('6281234567890@c.us');
-    expect(normalizeWhatsAppId('+62 812 3456 7890')).toBe('6281234567890@c.us');
-    expect(normalizeWhatsAppId('6281234567890@c.us')).toBe('6281234567890@c.us');
+  it('normalizes local 08xx, +62, legacy @c.us, and group @g.us into Baileys JID', () => {
+    expect(normalizeWhatsAppId('0812-3456-7890')).toBe('6281234567890@s.whatsapp.net');
+    expect(normalizeWhatsAppId('+62 812 3456 7890')).toBe('6281234567890@s.whatsapp.net');
+    expect(normalizeWhatsAppId('6281234567890@c.us')).toBe('6281234567890@s.whatsapp.net');
+    expect(normalizeWhatsAppId('6281234567890@s.whatsapp.net')).toBe('6281234567890@s.whatsapp.net');
+    expect(normalizeWhatsAppId('120363012345678901@g.us')).toBe('120363012345678901@g.us');
     expect(normalizeWhatsAppId('123')).toBeNull();
   });
 
-  it('formats all 3 Bilik Kucing events and rejects unknown event', () => {
-    const negMsg = formatWebhookEvent('feedback.negative', {
-      customer_name: 'Rina',
-      rating: 2,
-      comment: 'Ruangan agak panas',
-      sentiment_confidence: 0.912,
-    });
-    expect(negMsg).toContain('ALERT ULASAN NEGATIF');
-    expect(negMsg).toContain('Ruangan agak panas');
+  it('formats all 3 Bilik Kucing events across >5 distinct template variants and rejects unknown event', () => {
+    const feedbackCount = getEventTemplateCount('feedback.negative');
+    const adoptionCount = getEventTemplateCount('adoption.ticket_created');
+    const reservationCount = getEventTemplateCount('reservation.created');
 
-    const adoptMsg = formatWebhookEvent('adoption.ticket_created', {
-      ticket_code: 'ADP-2026-ABCDEF12',
-      cat_name: 'Mochi',
-      cat_code: 'BK001',
-      applicant_name: 'Budi',
-      readiness_level: 'Sangat siap',
-      risk_level: 'Red Flag',
-      red_flag_reasons: ['Pekerjaan tidak bekerja'],
-    });
-    expect(adoptMsg).toContain('ADP-2026-ABCDEF12');
-    expect(adoptMsg).toContain('⚡ Sangat siap');
-    expect(adoptMsg).not.toContain('Usulan Wawancara');
-    expect(adoptMsg).toContain('🔴 Red Flag');
-    expect(adoptMsg).toContain('Pekerjaan tidak bekerja');
+    expect(feedbackCount).toBeGreaterThan(5);
+    expect(adoptionCount).toBeGreaterThan(5);
+    expect(reservationCount).toBeGreaterThan(5);
 
-    const rsvMsg = formatWebhookEvent('reservation.created', {
+    const feedbackOutputs = Array.from({ length: feedbackCount }, (_, variantIndex) =>
+      formatWebhookEvent(
+        'feedback.negative',
+        {
+          customer_name: 'Rina',
+          rating: 2,
+          comment: 'Ruangan agak panas',
+          sentiment_confidence: 0.912,
+        },
+        { variantIndex }
+      )
+    );
+    expect(new Set(feedbackOutputs).size).toBe(feedbackCount);
+    for (const msg of feedbackOutputs) {
+      expect(msg).toContain('Rina');
+      expect(msg).toContain('91.2%');
+      expect(msg).toContain('Ruangan agak panas');
+    }
+
+    const adoptionOutputs = Array.from({ length: adoptionCount }, (_, variantIndex) =>
+      formatWebhookEvent(
+        'adoption.ticket_created',
+        {
+          ticket_code: 'ADP-2026-ABCDEF12',
+          cat_name: 'Mochi',
+          cat_code: 'BK001',
+          applicant_name: 'Budi',
+          readiness_level: 'Sangat siap',
+          risk_level: 'Red Flag',
+          red_flag_reasons: ['Pekerjaan tidak bekerja'],
+        },
+        { variantIndex }
+      )
+    );
+    expect(new Set(adoptionOutputs).size).toBe(adoptionCount);
+    for (const msg of adoptionOutputs) {
+      expect(msg).toContain('ADP-2026-ABCDEF12');
+      expect(msg).toContain('⚡ Sangat siap');
+      expect(msg).not.toContain('Usulan Wawancara');
+      expect(msg).toContain('🔴 Red Flag');
+      expect(msg).toContain('Pekerjaan tidak bekerja');
+    }
+
+    const reservationOutputs = Array.from({ length: reservationCount }, (_, variantIndex) =>
+      formatWebhookEvent(
+        'reservation.created',
+        {
+          reservation_code: 'RSV-2026-12345678',
+          customer_name: 'Sari',
+          reservation_date: '2026-12-20',
+          reservation_time: '15:00 WIB',
+          guest_count: 3,
+        },
+        { variantIndex }
+      )
+    );
+    expect(new Set(reservationOutputs).size).toBe(reservationCount);
+    for (const msg of reservationOutputs) {
+      expect(msg).toContain('RSV-2026-12345678');
+      expect(msg).toContain('Sari');
+      expect(msg).toContain('3 orang');
+    }
+
+    expect(formatWebhookEvent('unknown.event', {})).toBeNull();
+  });
+
+  it('never repeats the exact same template twice in a row for consecutive events', () => {
+    const payload = {
       reservation_code: 'RSV-2026-12345678',
       customer_name: 'Sari',
       reservation_date: '2026-12-20',
       reservation_time: '15:00 WIB',
       guest_count: 3,
-    });
-    expect(rsvMsg).toContain('RSV-2026-12345678');
-    expect(rsvMsg).toContain('3 orang');
+    };
 
-    expect(formatWebhookEvent('unknown.event', {})).toBeNull();
+    let previous = null;
+    for (let i = 0; i < 10; i += 1) {
+      const current = formatWebhookEvent('reservation.created', payload);
+      expect(current).not.toBe(previous);
+      previous = current;
+    }
   });
 });
 
@@ -247,9 +307,9 @@ describe('WhatsAppClientManager serial paced queue', () => {
     let maxConcurrent = 0;
 
     manager.state = 'ready';
-    manager.client = {
-      getNumberId: vi.fn(async (digits) => ({ _serialized: `${digits}@c.us` })),
-      sendMessage: vi.fn(async (_jid, text) => {
+    manager.sock = {
+      onWhatsApp: vi.fn(async (digits) => [{ exists: true, jid: `${digits}@s.whatsapp.net` }]),
+      sendMessage: vi.fn(async (_jid, { text }) => {
         inFlight += 1;
         maxConcurrent = Math.max(maxConcurrent, inFlight);
         events.push(`start:${text}`);
@@ -261,7 +321,7 @@ describe('WhatsAppClientManager serial paced queue', () => {
         }
         inFlight -= 1;
         events.push(`done:${text}`);
-        return { id: { _serialized: `id-${text}` } };
+        return { key: { id: `id-${text}` } };
       }),
     };
 
@@ -274,6 +334,10 @@ describe('WhatsAppClientManager serial paced queue', () => {
     expect(maxConcurrent).toBe(1);
     expect(results[0].status).toBe('rejected');
     expect(results[1].status).toBe('fulfilled');
+    expect(results[1].value).toEqual({
+      message_id: 'id-msg-2',
+      to: '6281200000002@s.whatsapp.net',
+    });
     expect(results[2].status).toBe('fulfilled');
     expect(events).toEqual([
       'start:msg-1',
@@ -284,5 +348,19 @@ describe('WhatsAppClientManager serial paced queue', () => {
       'done:msg-3',
     ]);
     expect(manager.getStatus().pending_queue_count).toBe(0);
+  });
+
+  it('rejects with 422 when onWhatsApp reports number is not registered', async () => {
+    const manager = new WhatsAppClientManager({ sendDelayMs: 0 });
+    manager.state = 'ready';
+    manager.sock = {
+      onWhatsApp: vi.fn(async () => [{ exists: false, jid: '6281200000099@s.whatsapp.net' }]),
+      sendMessage: vi.fn(),
+    };
+
+    await expect(manager.sendMessage('081200000099', 'test')).rejects.toMatchObject({
+      statusCode: 422,
+    });
+    expect(manager.sock.sendMessage).not.toHaveBeenCalled();
   });
 });
