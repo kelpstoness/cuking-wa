@@ -46,10 +46,13 @@ describe('WA-Service formatters', () => {
       cat_name: 'Mochi',
       cat_code: 'BK001',
       applicant_name: 'Budi',
+      readiness_level: 'Sangat siap',
       risk_level: 'Red Flag',
       red_flag_reasons: ['Pekerjaan tidak bekerja'],
     });
     expect(adoptMsg).toContain('ADP-2026-ABCDEF12');
+    expect(adoptMsg).toContain('⚡ Sangat siap');
+    expect(adoptMsg).not.toContain('Usulan Wawancara');
     expect(adoptMsg).toContain('🔴 Red Flag');
     expect(adoptMsg).toContain('Pekerjaan tidak bekerja');
 
