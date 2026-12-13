@@ -13,7 +13,7 @@ function isValidSecret(provided, expected) {
 }
 
 /**
- * Builds the Express application with injected WhatsApp manager so it can be unit-tested without Chromium.
+ * Builds the Express application with injected WhatsApp manager so it can be unit-tested without a live socket.
  */
 export function createApp({
   waManager,
