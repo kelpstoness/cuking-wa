@@ -15,7 +15,12 @@ function isValidSecret(provided, expected) {
 /**
  * Builds the Express application with injected WhatsApp manager so it can be unit-tested without Chromium.
  */
-export function createApp({ waManager, webhookSecret = '', defaultAdminNumber = '' }) {
+export function createApp({
+  waManager,
+  webhookSecret = '',
+  defaultAdminNumber = '',
+  defaultAdoptionNumber = '',
+}) {
   const app = express();
 
   app.use(
@@ -140,7 +145,10 @@ export function createApp({ waManager, webhookSecret = '', defaultAdminNumber = 
         });
       }
 
-      const target = to || defaultAdminNumber;
+      const fallbackTarget = event.startsWith('adoption.')
+        ? defaultAdoptionNumber || defaultAdminNumber
+        : defaultAdminNumber;
+      const target = to || fallbackTarget;
       const result = await waManager.sendMessage(target, text);
 
       return res.status(200).json({

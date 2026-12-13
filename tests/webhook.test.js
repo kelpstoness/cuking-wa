@@ -112,6 +112,56 @@ describe('WA-Service Express endpoints', () => {
     );
   });
 
+  it('routes adoption.* events to defaultAdoptionNumber and allows explicit "to" override', async () => {
+    const waManager = createMockManager();
+    const app = createApp({
+      waManager,
+      webhookSecret: secret,
+      defaultAdminNumber: '6281111111111',
+      defaultAdoptionNumber: '6282222222222',
+    });
+
+    const adoptRes = await request(app)
+      .post('/webhook/events')
+      .set('x-wa-webhook-secret', secret)
+      .send({
+        event: 'adoption.ticket_created',
+        data: { ticket_code: 'ADP-2026-ABCDEF12', cat_name: 'Mochi' },
+      });
+    expect(adoptRes.status).toBe(200);
+    expect(waManager.sendMessage).toHaveBeenLastCalledWith(
+      '6282222222222',
+      expect.stringContaining('ADP-2026-ABCDEF12')
+    );
+
+    const rsvRes = await request(app)
+      .post('/webhook/events')
+      .set('x-wa-webhook-secret', secret)
+      .send({
+        event: 'reservation.created',
+        data: { reservation_code: 'RSV-2026-12345678', customer_name: 'Sari' },
+      });
+    expect(rsvRes.status).toBe(200);
+    expect(waManager.sendMessage).toHaveBeenLastCalledWith(
+      '6281111111111',
+      expect.stringContaining('RSV-2026-12345678')
+    );
+
+    const overrideRes = await request(app)
+      .post('/webhook/events')
+      .set('x-wa-webhook-secret', secret)
+      .send({
+        event: 'adoption.ticket_created',
+        to: '089911223344',
+        data: { ticket_code: 'ADP-2026-99887766', cat_name: 'Oyen' },
+      });
+    expect(overrideRes.status).toBe(200);
+    expect(waManager.sendMessage).toHaveBeenLastCalledWith(
+      '089911223344',
+      expect.stringContaining('ADP-2026-99887766')
+    );
+  });
+
   it('renders QR HTML when client is waiting for scan', async () => {
     const waManager = createMockManager({
       getStatus: vi.fn().mockReturnValue({
