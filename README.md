@@ -71,7 +71,8 @@ Salin `.env.example` menjadi `.env`, lalu sesuaikan variabel berikut:
 | `PORT` | Tidak | `4000` | Port HTTP tempat Express berjalan |
 | `NODE_ENV` | Tidak | `production` | Mode environment Node.js |
 | `WA_WEBHOOK_SECRET` | Ya | *(string acak min. 32 karakter)* | Secret autentikasi webhook, harus sama persis dengan `WA_WEBHOOK_SECRET` di `BE` |
-| `WA_DEFAULT_ADMIN_NUMBER` | Tidak | `6281234567890` | Nomor WA fallback jika payload dari `BE` tidak mengirim field `to` |
+| `WA_DEFAULT_ADMIN_NUMBER` | Tidak | `6281234567890` | Nomor WA fallback admin kafe/reservasi jika payload `BE` tidak mengirim field `to` |
+| `WA_DEFAULT_ADOPTION_NUMBER` | Tidak | *(kosong)* | Nomor WA fallback khusus event `adoption.*` jika payload `BE` tidak mengirim `to` (fallback ke `WA_DEFAULT_ADMIN_NUMBER` bila kosong) |
 | `WA_SESSION_DIR` | Tidak | `./.wwebjs_auth` | Direktori penyimpanan sesi `LocalAuth` |
 | `WA_CLIENT_ID` | Tidak | `bilik-kucing-admin` | ID sesi client untuk `LocalAuth` |
 | `PUPPETEER_EXECUTABLE_PATH` | Tidak | *(kosong / comment di lokal)* | Path binary Chromium; di `Dockerfile` sudah diset `/usr/bin/chromium` |
