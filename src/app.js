@@ -20,6 +20,7 @@ export function createApp({
   webhookSecret = '',
   defaultAdminNumber = '',
   defaultAdoptionNumber = '',
+  debugOverrideTo = '',
 }) {
   const app = express();
 
@@ -78,6 +79,7 @@ export function createApp({
         has_qr: status.has_qr,
         qr_generated_at: status.qr_generated_at,
         connected_number: status.connected_number,
+        pending_queue_count: status.pending_queue_count ?? 0,
         last_error: status.last_error,
       },
     });
@@ -148,7 +150,7 @@ export function createApp({
       const fallbackTarget = event.startsWith('adoption.')
         ? defaultAdoptionNumber || defaultAdminNumber
         : defaultAdminNumber;
-      const target = to || fallbackTarget;
+      const target = debugOverrideTo || to || fallbackTarget;
       const result = await waManager.sendMessage(target, text);
 
       return res.status(200).json({
@@ -175,7 +177,7 @@ export function createApp({
         });
       }
 
-      const target = to || defaultAdminNumber;
+      const target = debugOverrideTo || to || defaultAdminNumber;
       const result = await waManager.sendMessage(target, message.trim());
 
       return res.status(200).json({

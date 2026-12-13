@@ -64,6 +64,9 @@ const EVENT_FORMATTERS = {
       ? `${data.cat_name || '-'} (${data.cat_code})`
       : data.cat_name || '-';
 
+    const readiness = data.readiness_level || '-';
+    const readinessDisplay = readiness === 'Sangat siap' ? `⚡ ${readiness}` : readiness;
+
     const lines = [
       '🐾 *TIKET ADOPSI BARU — BILIK KUCING*',
       '',
@@ -72,9 +75,15 @@ const EVENT_FORMATTERS = {
       `• Pemohon    : ${data.applicant_name || '-'}`,
       `• WhatsApp   : ${data.whatsapp_number || '-'}`,
       `• Domisili   : ${data.city_or_address || '-'}`,
+      `• Kesiapan   : ${readinessDisplay}`,
       `• Status Risiko : ${badge}`,
-      `• Usulan Wawancara : ${formatDateValue(data.proposed_interview_date)} (${data.proposed_interview_time || '-'})`,
     ];
+
+    if (data.proposed_interview_date) {
+      lines.push(
+        `• Usulan Wawancara : ${formatDateValue(data.proposed_interview_date)}${data.proposed_interview_time ? ` (${data.proposed_interview_time})` : ''}`
+      );
+    }
 
     if (reasons.length > 0) {
       lines.push('', '*Catatan / Red Flag:*');
