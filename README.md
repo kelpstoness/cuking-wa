@@ -120,6 +120,15 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
    Data kredensial Baileys disimpan ke named volume `wa_auth_data` (`/app/.baileys_auth`) agar sesi tetap aktif saat container restart.
 
+   Port `4000` hanya terikat ke `127.0.0.1`, jadi layanan ini harus diakses lewat reverse proxy di host yang sama. Container punya healthcheck ke `/health`; cek dengan `docker ps` (kolom STATUS menunjukkan `healthy`).
+
+### Berkas yang hanya ada di server production
+
+Di VPS Oracle (`/opt/cuking-wa`) ada berkas yang sengaja tidak masuk repo karena berisi alamat atau secret khusus server:
+
+- `Caddyfile`: reverse proxy HTTPS `wa.bilikkucing.com` ke `127.0.0.1:4000`, dijalankan container `caddy-wa`.
+- `qr-url.sh` dan `qr-url-public.sh`: membuat tautan halaman QR untuk menautkan ulang akun WhatsApp. Tautan itu memuat secret, jadi jangan dibagikan atau ditempel di chat.
+
 ### C. Tautkan Akun WhatsApp (Scan QR)
 
 Saat pertama kali dijalankan dengan state `qr_ready`, lakukan scan QR melalui salah satu cara berikut:
