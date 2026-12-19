@@ -69,20 +69,48 @@ export function createApp({
     });
   });
 
-  app.get('/status', requireSecret({ allowQuery: true }), (_req, res) => {
-    const status = waManager.getStatus();
-    res.status(200).json({
-      success: true,
-      data: {
-        state: status.state,
-        ready: status.ready,
-        has_qr: status.has_qr,
-        qr_generated_at: status.qr_generated_at,
-        connected_number: status.connected_number,
-        pending_queue_count: status.pending_queue_count ?? 0,
-        last_error: status.last_error,
-      },
-    });
+  app.get('/status', requireSecret({ allowQuery: true }), async (_req, res, next) => {
+    try {
+      const status = waManager.getStatus();
+      const qrDataUrl =
+        !status.ready && status.qr
+          ? await QRCode.toDataURL(status.qr, { width: 320, margin: 2 })
+          : null;
+      return res.status(200).json({
+        success: true,
+        data: {
+          state: status.state,
+          ready: status.ready,
+          has_qr: status.has_qr,
+          qr_data_url: qrDataUrl,
+          qr_generated_at: status.qr_generated_at,
+          connected_number: status.connected_number,
+          pending_queue_count: status.pending_queue_count ?? 0,
+          last_error: status.last_error,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/session/reset', requireSecret(), async (_req, res, next) => {
+    try {
+      const status = await waManager.resetSession();
+      return res.status(200).json({
+        success: true,
+        message: 'Sesi WhatsApp berhasil direset. Tunggu beberapa detik hingga QR baru muncul.',
+        data: {
+          state: status.state,
+          ready: status.ready,
+          has_qr: status.has_qr,
+          qr_generated_at: status.qr_generated_at,
+          connected_number: status.connected_number,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.get('/qr', requireSecret({ allowQuery: true }), async (_req, res, next) => {
