@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
@@ -22,6 +25,15 @@ function createMockManager(overrides = {}) {
     sendMessage: vi.fn().mockResolvedValue({
       message_id: 'msg-123',
       to: '628123456789@s.whatsapp.net',
+    }),
+    resetSession: vi.fn().mockResolvedValue({
+      state: 'initializing',
+      ready: false,
+      has_qr: false,
+      qr: null,
+      qr_generated_at: null,
+      connected_number: null,
+      last_error: null,
     }),
     ...overrides,
   };
@@ -277,6 +289,48 @@ describe('WA-Service Express endpoints', () => {
     expect(res.text).toContain('data:image/png;base64,');
   });
 
+  it('includes qr_data_url in GET /status only when waiting for QR scan', async () => {
+    const qrManager = createMockManager({
+      getStatus: vi.fn().mockReturnValue({
+        state: 'qr_ready',
+        ready: false,
+        has_qr: true,
+        qr: 'dummy-qr-payload',
+        qr_generated_at: '2026-12-19T02:00:00.000Z',
+        connected_number: null,
+        pending_queue_count: 0,
+        last_error: null,
+      }),
+    });
+    const qrApp = createApp({ waManager: qrManager, webhookSecret: secret });
+
+    const qrRes = await request(qrApp).get('/status').set('x-wa-webhook-secret', secret);
+    expect(qrRes.status).toBe(200);
+    expect(qrRes.body.data.qr_data_url).toContain('data:image/png;base64,');
+
+    const readyApp = createApp({ waManager: createMockManager(), webhookSecret: secret });
+    const readyRes = await request(readyApp).get('/status').set('x-wa-webhook-secret', secret);
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.body.data.qr_data_url).toBeNull();
+  });
+
+  it('protects POST /session/reset with secret and calls waManager.resetSession()', async () => {
+    const waManager = createMockManager();
+    const app = createApp({ waManager, webhookSecret: secret });
+
+    const unauthRes = await request(app).post('/session/reset');
+    expect(unauthRes.status).toBe(401);
+    expect(waManager.resetSession).not.toHaveBeenCalled();
+
+    const okRes = await request(app)
+      .post('/session/reset')
+      .set('x-wa-webhook-secret', secret);
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.success).toBe(true);
+    expect(waManager.resetSession).toHaveBeenCalledTimes(1);
+    expect(okRes.body.data.state).toBe('initializing');
+  });
+
   it('returns 503 on webhook when WhatsApp client is not ready', async () => {
     const err = new Error('WhatsApp client belum siap');
     err.statusCode = 503;
@@ -362,5 +416,42 @@ describe('WhatsAppClientManager serial paced queue', () => {
       statusCode: 422,
     });
     expect(manager.sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('resetSession logs out old socket, clears auth dir, resets state, and calls init()', async () => {
+    const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-reset-test-'));
+    const clientId = 'test-admin';
+    const authDir = path.join(tempBase, clientId);
+    await fs.mkdir(authDir, { recursive: true });
+    await fs.writeFile(path.join(authDir, 'creds.json'), '{}');
+
+    try {
+      const manager = new WhatsAppClientManager({ sessionDir: tempBase, clientId });
+      const oldSock = {
+        logout: vi.fn().mockResolvedValue(undefined),
+        end: vi.fn(),
+      };
+      manager.sock = oldSock;
+      manager.state = 'ready';
+      manager.connectedNumber = '6281234567890';
+      manager.lastError = 'old error';
+      manager.lastQr = 'stale-qr';
+      manager.init = vi.fn(async () => {
+        manager.state = 'initializing';
+      });
+
+      const status = await manager.resetSession();
+
+      expect(oldSock.logout).toHaveBeenCalledTimes(1);
+      expect(oldSock.end).toHaveBeenCalledTimes(1);
+      expect(manager.init).toHaveBeenCalledTimes(1);
+      expect(status.state).toBe('initializing');
+      expect(status.connected_number).toBeNull();
+      expect(status.last_error).toBeNull();
+      expect(status.qr).toBeNull();
+      await expect(fs.access(authDir)).rejects.toThrow();
+    } finally {
+      await fs.rm(tempBase, { recursive: true, force: true });
+    }
   });
 });

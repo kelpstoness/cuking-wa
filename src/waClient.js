@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   Browsers,
@@ -23,6 +24,7 @@ export class WhatsAppClientManager {
     this.sock = null;
     this.isDestroyed = false;
     this.reconnectTimer = null;
+    this.resettingPromise = null;
 
     const envDelay = Number(process.env.WA_SEND_DELAY_MS);
     this.sendDelayMs =
@@ -188,6 +190,50 @@ export class WhatsAppClientManager {
       );
 
     return taskPromise;
+  }
+
+  async resetSession() {
+    if (this.resettingPromise) {
+      return this.resettingPromise;
+    }
+
+    const doReset = async () => {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+
+      const oldSock = this.sock;
+      const wasReady = this.state === 'ready';
+      // Clear active socket reference first so stale close events are ignored.
+      this.sock = null;
+
+      if (oldSock) {
+        if (wasReady && typeof oldSock.logout === 'function') {
+          await oldSock.logout().catch(() => {});
+        }
+        if (typeof oldSock.end === 'function') {
+          await oldSock.end(undefined);
+        }
+      }
+
+      this.connectedNumber = null;
+      this.lastQr = null;
+      this.lastQrAt = null;
+      this.lastError = null;
+      this.state = 'idle';
+      this.isDestroyed = false;
+
+      const authPath = path.join(this.sessionDir, this.clientId);
+      await fs.rm(authPath, { recursive: true, force: true });
+
+      await this.init();
+      return this.getStatus();
+    };
+
+    this.resettingPromise = doReset().finally(() => {
+      this.resettingPromise = null;
+    });
+
+    return this.resettingPromise;
   }
 
   async destroy() {
