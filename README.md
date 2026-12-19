@@ -1,84 +1,133 @@
-# Bilik Kucing - WA Webhook Service
+# Bilik Kucing - Cat Cafe & Eatery (WhatsApp Webhook Service)
 
-Layanan webhook standalone berbasis Express.js dan `@whiskeysockets/baileys` untuk mengirim notifikasi WhatsApp otomatis ke Admin Bilik Kucing saat terjadi event penting di Backend (`BE`). Service ini dijalankan terpisah dari aplikasi utama melalui koneksi WebSocket Baileys tanpa browser Chromium, agar sesi WhatsApp tetap persisten serta pengiriman pesan terjadwal tidak mengganggu performa `BE`.
+Layanan webhook dan manajemen sesi WhatsApp standalone untuk platform **Bilik Kucing - Cat Cafe & Eatery** (*Capstone Project*). Dibangun di atas **Node.js (ESM)**, **Express.js**, dan **`@whiskeysockets/baileys`** melalui koneksi WebSocket tanpa browser Chromium, serta terintegrasi dengan **cuking-be** (Backend REST API) untuk mengirim notifikasi event operasional dan menampilkan QR code serta kontrol sesi di Dashboard Admin (**cuking-fe**).
 
-## Arsitektur dan Alur Kerja
+---
+
+## Repository Terkait
+
+| Repository | Deskripsi | Tautan |
+| :--- | :--- | :--- |
+| **cuking-be** | Backend REST API | https://github.com/kelpstoness/cuking-be |
+| **cuking-fe** | Frontend Web & Admin Dashboard | https://github.com/kelpstoness/cuking-fe |
+| **cuking-ai** | Layanan AI (Rekomendasi Adopsi, Sentimen, & Chatbot RAG) | https://github.com/kelpstoness/cuking-ai |
+| **cuking-ds** | Data Science, Dataset, & Pemodelan ML | https://github.com/kelpstoness/cuking-ds |
+
+---
+
+## Daftar Isi
+
+1. [Arsitektur Sistem & Tech Stack](#1-arsitektur-sistem--tech-stack)
+2. [Fitur Utama & Aturan Operasional](#2-fitur-utama--aturan-operasional)
+3. [Struktur Proyek](#3-struktur-proyek)
+4. [Instalasi & Konfigurasi Environment](#4-instalasi--konfigurasi-environment)
+5. [Menjalankan Aplikasi & Deployment Production](#5-menjalankan-aplikasi--deployment-production)
+6. [Konvensi API & Keamanan](#6-konvensi-api--keamanan)
+7. [Referensi Lengkap Endpoint API](#7-referensi-lengkap-endpoint-api)
+8. [Kontrak Integrasi dengan cuking-be & cuking-fe](#8-kontrak-integrasi-dengan-cuking-be--cuking-fe)
+9. [Pengujian (Testing)](#9-pengujian-testing)
+10. [Troubleshooting](#10-troubleshooting)
+
+---
+
+## 1. Arsitektur Sistem & Tech Stack
+
+`cuking-wa` dipisahkan dari `cuking-be` agar sesi autentikasi WhatsApp (`useMultiFileAuthState` di `.baileys_auth`), antrean pengiriman pesan berurutan, dan koneksi WebSocket berjalan di proses tersendiri. Browser `cuking-fe` tidak pernah memanggil `cuking-wa` secara langsung; seluruh akses admin melewati proxy `cuking-be` (`/api/v1/whatsapp/*`) agar `WA_WEBHOOK_SECRET` tetap berada di sisi server.
 
 ```mermaid
 flowchart LR
-    BE["Backend Bilik Kucing (BE)"] -->|"POST /webhook/events\nHeader: x-wa-webhook-secret"| API["Express Webhook API\n(src/app.js)"]
-    API -->|"formatWebhookEvent()"| FMT["Event Formatter\n(src/formatters.js)"]
-    FMT -->|"Teks + antrean serial"| WA["WhatsAppClientManager\n(src/waClient.js)"]
-    WA -->|"Baileys WebSocket + MultiFileAuth"| WAPP["WhatsApp Admin Bilik Kucing"]
-    ADMIN["Admin Bilik Kucing"] -->|"GET /qr?secret=..."| API
+    FE["Admin Dashboard (cuking-fe)"] -->|Bearer JWT Admin| BE["Backend API (cuking-be)"]
+    BE -->|HTTPS + x-wa-webhook-secret| PROXY["Reverse Proxy (Caddy / Host)"]
+    PROXY --> API["Express Webhook API (src/app.js)"]
+    API -->|"formatWebhookEvent()"| FMT["Event Formatter (src/formatters.js)"]
+    FMT -->|"Teks + antrean FIFO"| WA["WhatsAppClientManager (src/waClient.js)"]
+    API -->|"/status & /session/reset"| WA
+    WA -->|"Baileys WebSocket + MultiFileAuth"| WAPP["WhatsApp Admin / Tim Adopsi"]
+    ADMIN["Admin (Fallback Scan QR)"] -.->|"GET /qr?secret=..."| PROXY
 ```
 
-Pemisahan repo ini bertujuan menjaga dua hal:
-1. Sesi WhatsApp (`useMultiFileAuthState` di `.baileys_auth`) tidak ikut ter-reset saat `BE` di-deploy ulang.
-2. Antrean serial pengiriman pesan (`WA_SEND_DELAY_MS`) dan koneksi WebSocket berjalan independen di proses tersendiri.
+### Alasan Pemisahan dari `cuking-be`
 
-## Fitur Utama dan Event yang Didukung
+1. Sesi WhatsApp (`useMultiFileAuthState` di volume `/app/.baileys_auth`) tidak ikut ter-reset saat `cuking-be` di-deploy ulang.
+2. Antrean pengiriman serial (`WA_SEND_DELAY_MS`) dan reconnect WebSocket Baileys terisolasi dari request API utama.
 
-### 1. Event Terstruktur (`POST /webhook/events`)
+### Tech Stack
 
-Service memformat payload JSON dari `BE` menjadi pesan WhatsApp melalui `formatWebhookEvent()` di `src/formatters.js`. Setiap tipe event memiliki 6 variasi template pesan yang dirotasi secara acak tanpa mengulang template yang sama secara berurutan agar pesan tidak terlihat identik di WhatsApp.
+| Komponen | Teknologi | Kegunaan |
+| :--- | :--- | :--- |
+| **Runtime & Bahasa** | Node.js 20+ (ES Modules) | Runtime JavaScript sisi server (`import/export`) |
+| **Web Framework** | Express.js `^4.21.2` | Routing HTTP, middleware autentikasi, dan endpoint webhook/sesi |
+| **WhatsApp Client** | `@whiskeysockets/baileys ^7.2.1` | Koneksi WebSocket WhatsApp Web dan manajemen sesi `useMultiFileAuthState` tanpa Chromium |
+| **Logging & QR** | `pino ^9.6.0`, `qrcode ^1.5.4`, `qrcode-terminal ^0.12.0` | Silent logger Baileys, generator PNG Base64 (`qr_data_url` & `/qr`), dan QR ASCII di terminal |
+| **Keamanan & Config** | Helmet `^8.0.0`, `dotenv ^16.4.7`, `node:crypto` | Header HTTP + CSP gambar `data:`, loader `.env`, dan `timingSafeEqual` secret |
+| **Testing** | Vitest `^3.0.7` + Supertest `^7.0.0` | **1 test suite / 14 unit & integration tests** (mock socket & manager) |
+| **Containerization** | Docker (`node:20-bookworm-slim`) & Docker Compose | Image ringan tanpa Chromium, binding `127.0.0.1`, healthcheck `/health`, & named volume |
 
-| Nama Event | Pemicu di BE | Field Data yang Didukung |
-| --- | --- | --- |
-| `feedback.negative` | Ulasan pelanggan bersentimen negatif | `customer_name`, `rating`, `sentiment_label`, `sentiment_confidence`, `comment` |
-| `adoption.ticket_created` | Pengajuan tiket adopsi baru | `ticket_code`, `cat_name`, `cat_code`, `applicant_name`, `whatsapp_number`, `city_or_address`, `readiness_level`, `risk_level` (`Red Flag`, `Perlu Konfirmasi`, `Aman`), `proposed_interview_date`, `proposed_interview_time`, `red_flag_reasons` |
-| `reservation.created` | Booking meja kafe baru | `reservation_code`, `customer_name`, `whatsapp_number`, `reservation_date`, `reservation_time`, `guest_count`, `table_area`, `special_requests` |
+---
 
-### 2. Pengiriman Pesan Kustom (`POST /webhook/send`)
+## 2. Fitur Utama & Aturan Operasional
 
-Mendukung pengiriman pesan teks bebas (`{ to, message }`) untuk kebutuhan notifikasi ad-hoc atau uji koneksi dari `BE`.
+1. **Notifikasi Event Terstruktur & Rotasi 6 Variasi Template**
+   - `formatWebhookEvent()` di `src/formatters.js` menangani 3 event utama Bilik Kucing: `feedback.negative`, `adoption.ticket_created`, dan `reservation.created`.
+   - Setiap tipe event memiliki **6 variasi template pesan** (bullet, list bernomor, naratif, dan gaya laporan/ringkasan). `pickTemplateIndex()` menyimpan indeks terakhir per event di memori agar dua pengiriman berurutan untuk event yang sama tidak mengulang template yang identik.
+   - Mendukung pengiriman teks bebas melalui `POST /webhook/send` untuk tes koneksi dari Dashboard Admin atau notifikasi ad-hoc dari `cuking-be`.
+2. **Routing Tujuan Dinamis & Mode Debug**
+   - Prioritas pemilihan nomor tujuan pada `POST /webhook/events`: `WA_DEBUG_OVERRIDE_TO` > field `to` dari payload `cuking-be` > `WA_DEFAULT_ADOPTION_NUMBER` *(khusus event `adoption.*`)* > `WA_DEFAULT_ADMIN_NUMBER`.
+   - Pada `POST /webhook/send`, prioritasnya: `WA_DEBUG_OVERRIDE_TO` > field `to` > `WA_DEFAULT_ADMIN_NUMBER`.
+   - Jika `WA_DEBUG_OVERRIDE_TO` diisi, seluruh pesan keluar dibelokkan ke satu nomor uji (jangan diisi di production).
+3. **Antrean Serial FIFO & Normalisasi JID Baileys**
+   - Semua panggilan `sendMessage()` masuk ke rantai promise FIFO (`sendChain`) dengan jeda `WA_SEND_DELAY_MS` (default `1500` ms) agar pengiriman paralel tidak saling bertabrakan dan kegagalan satu pesan tidak memblokir antrean berikutnya.
+   - `normalizeWhatsAppId()` menerima `08xx`, `8xx`, `+62...`, `62...`, JID lama `@c.us` (dikonversi ke `@s.whatsapp.net`), serta JID `@s.whatsapp.net` / `@g.us` (panjang 9-16 digit).
+   - Sebelum mengirim ke nomor personal (`@s.whatsapp.net`), `WhatsAppClientManager` memanggil `sock.onWhatsApp()` dan mengembalikan HTTP `422` jika nomor tidak terdaftar di WhatsApp.
+4. **Kontrol Sesi & Login QR dari Dashboard Admin**
+   - `GET /status` mengembalikan status koneksi beserta `qr_data_url` (`data:image/png;base64,...`) saat `state` belum `ready` dan QR tersedia (`null` saat sudah `ready`).
+   - `POST /session/reset` (dilindungi `resettingPromise` untuk mencegah race condition reset paralel) melakukan logout socket aktif bila `ready`, menutup koneksi lama, menghapus folder `.baileys_auth/<WA_CLIENT_ID>`, mereset state, dan memanggil `init()` ulang agar QR baru segera terbentuk.
+   - Koneksi yang terputus selain `DisconnectReason.loggedOut` (termasuk `515 restartRequired` setelah scan QR pertama) otomatis mencoba reconnect setelah 2 detik. Jika perangkat dilepas dari ponsel (`DisconnectReason.loggedOut`), state berubah ke `auth_failure` dan tidak reconnect otomatis sampai sesi direset.
 
-### 3. Routing Tujuan, Antrean Serial, dan Normalisasi Nomor
+---
 
-- Event `adoption.*` memakai fallback `WA_DEFAULT_ADOPTION_NUMBER` terlebih dahulu sebelum `WA_DEFAULT_ADMIN_NUMBER` jika payload tidak mengirim field `to`. Jika `WA_DEBUG_OVERRIDE_TO` diisi, seluruh pesan keluar dibelokkan ke nomor tersebut.
-- Pengiriman pesan diproses secara berurutan (FIFO serial queue) dengan jeda `WA_SEND_DELAY_MS` agar pengiriman bersamaan tidak bertabrakan.
-- Fungsi `normalizeWhatsAppId()` menerima nomor tujuan dalam format `08xx`, `8xx`, `+62...`, `62...`, `@c.us` (dikonversi ke `@s.whatsapp.net`), maupun JID `@s.whatsapp.net` / `@g.us` (panjang 9-16 digit). Sebelum mengirim ke nomor personal, `WhatsAppClientManager` memanggil `sock.onWhatsApp()` untuk memastikan nomor terdaftar di WhatsApp.
-
-## Tech Stack
-
-- Runtime: Node.js 20+ (ES Modules)
-- HTTP Server & Keamanan: Express `^4.21.2`, Helmet `^8.0.0`, `dotenv ^16.4.7`
-- WhatsApp & QR: `@whiskeysockets/baileys ^7.2.1`, `pino ^9.6.0`, `qrcode ^1.5.4`, `qrcode-terminal ^0.12.0`
-- Pengujian: Vitest `^3.0.7`, Supertest `^7.0.0`
-- Containerization: Docker (`node:20-bookworm-slim`) dan Docker Compose
-
-## Struktur Direktori
+## 3. Struktur Proyek
 
 ```text
-WA-Service/
+cuking-wa/
 ├── src/
 │   ├── server.js          # Entry point HTTP server & graceful shutdown (SIGINT/SIGTERM)
-│   ├── app.js             # Konfigurasi Express, Helmet CSP, validasi secret, routing & fallback tujuan
-│   ├── waClient.js        # Lifecycle Baileys (useMultiFileAuthState, QR, reconnect, serial queue)
-│   └── formatters.js      # Normalisasi JID Baileys & formatter template 3 event Bilik Kucing
+│   ├── app.js             # Setup Express, Helmet CSP, validasi secret, routing & fallback tujuan
+│   ├── waClient.js        # Lifecycle Baileys (useMultiFileAuthState, QR, reconnect, resetSession, FIFO queue)
+│   └── formatters.js      # Normalisasi JID Baileys & 6 variasi template per event Bilik Kucing
 ├── tests/
-│   └── webhook.test.js    # Unit & integration test formatter, endpoint, & serial queue (mock socket)
-├── .env.example           # Template konfigurasi environment
-├── Dockerfile             # Image Node 20 ringan tanpa Chromium
-├── docker-compose.yml     # Konfigurasi container & named volume (.baileys_auth)
+│   └── webhook.test.js    # Unit & integration test formatter, endpoint, queue, & resetSession
+├── .dockerignore          # Mengecualikan node_modules, .env, .git, .baileys_auth, *.log
+├── .env.example           # Template 9 variabel environment
+├── .gitignore             # Mengecualikan node_modules, .env, .baileys_auth, *.log
+├── Dockerfile             # Image Node 20 bookworm-slim ringan tanpa Chromium
+├── docker-compose.yml     # Container port 127.0.0.1:4000, healthcheck /health, volume wa_auth_data
 └── package.json
 ```
 
-## Konfigurasi Environment (`.env`)
+---
 
-Salin `.env.example` menjadi `.env`, lalu sesuaikan variabel berikut:
+## 4. Instalasi & Konfigurasi Environment
+
+Salin template environment sebelum menjalankan aplikasi:
+
+```bash
+cp .env.example .env
+```
+
+Seluruh **9 variabel** pada `.env.example`:
 
 | Variabel | Wajib | Default / Contoh | Keterangan |
-| --- | --- | --- | --- |
+| :--- | :---: | :--- | :--- |
 | `PORT` | Tidak | `4000` | Port HTTP tempat Express berjalan |
-| `NODE_ENV` | Tidak | `production` | Mode environment Node.js |
-| `WA_WEBHOOK_SECRET` | Ya | *(string acak min. 32 karakter)* | Secret autentikasi webhook, harus sama persis dengan `WA_WEBHOOK_SECRET` di `BE` |
-| `WA_DEFAULT_ADMIN_NUMBER` | Tidak | `6281234567890` | Nomor WA fallback kafe/reservasi jika payload `BE` tidak mengirim `to` |
-| `WA_DEFAULT_ADOPTION_NUMBER` | Tidak | *(kosong)* | Nomor WA fallback khusus event `adoption.*`; kosongkan untuk memakai `WA_DEFAULT_ADMIN_NUMBER` |
-| `WA_DEBUG_OVERRIDE_TO` | Tidak | *(kosong/comment di produksi)* | Jika diisi, seluruh pesan keluar dipaksa masuk ke nomor ini untuk uji lokal |
+| `NODE_ENV` | Tidak | `production` | Mode runtime Node.js |
+| `WA_WEBHOOK_SECRET` | Ya | *(min. 32 karakter acak)* | Shared secret autentikasi; harus sama persis dengan `WA_WEBHOOK_SECRET` di `cuking-be` |
+| `WA_DEFAULT_ADMIN_NUMBER` | Tidak | `6281234567890` | Nomor WA fallback kafe/reservasi bila payload `cuking-be` tidak mengirim field `to` |
+| `WA_DEFAULT_ADOPTION_NUMBER` | Tidak | *(kosong)* | Nomor WA fallback khusus event `adoption.*`; kosongkan untuk fallback ke `WA_DEFAULT_ADMIN_NUMBER` |
+| `WA_DEBUG_OVERRIDE_TO` | Tidak | *(comment di production)* | Memaksa seluruh pesan keluar dikirim ke satu nomor uji saat debug lokal |
 | `WA_SESSION_DIR` | Tidak | `./.baileys_auth` | Direktori penyimpanan kredensial `useMultiFileAuthState` |
 | `WA_CLIENT_ID` | Tidak | `bilik-kucing-admin` | Subfolder ID sesi client di dalam `WA_SESSION_DIR` |
-| `WA_SEND_DELAY_MS` | Tidak | `1500` | Jeda antar pengiriman pesan berurutan dalam milidetik |
+| `WA_SEND_DELAY_MS` | Tidak | `1500` | Jeda antar pengiriman pesan berurutan (milidetik) |
 
 Generate `WA_WEBHOOK_SECRET` acak 64 karakter hex:
 
@@ -86,88 +135,159 @@ Generate `WA_WEBHOOK_SECRET` acak 64 karakter hex:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-## Cara Menjalankan
+---
 
-### A. Menjalankan Secara Lokal (Node.js 20+)
+## 5. Menjalankan Aplikasi & Deployment Production
 
-1. Install dependensi:
-   ```bash
-   npm install
-   ```
-2. Salin `.env.example` menjadi `.env` dan isi `WA_WEBHOOK_SECRET`:
-   ```bash
-   cp .env.example .env
-   ```
-3. Jalankan service:
-   ```bash
-   # Mode development (auto-reload saat file berubah)
-   npm run dev
+### Opsi 1 - Docker Compose (Direkomendasikan)
 
-   # Mode production
-   npm start
-   ```
-
-### B. Menjalankan dengan Docker Compose (Server Terpisah)
-
-1. Pastikan file `.env` sudah disiapkan.
-2. Build dan jalankan container di background:
-   ```bash
-   docker compose up -d --build
-   ```
-3. Pantau log container:
-   ```bash
-   docker compose logs -f wa-service
-   ```
-   Data kredensial Baileys disimpan ke named volume `wa_auth_data` (`/app/.baileys_auth`) agar sesi tetap aktif saat container restart.
-
-   Port `4000` hanya terikat ke `127.0.0.1`, jadi layanan ini harus diakses lewat reverse proxy di host yang sama. Container punya healthcheck ke `/health`; cek dengan `docker ps` (kolom STATUS menunjukkan `healthy`).
-
-### Berkas yang hanya ada di server production
-
-Di VPS Oracle (`/opt/cuking-wa`) ada berkas yang sengaja tidak masuk repo karena berisi alamat atau secret khusus server:
-
-- `Caddyfile`: reverse proxy HTTPS `wa.bilikkucing.com` ke `127.0.0.1:4000`, dijalankan container `caddy-wa`.
-- `qr-url.sh` dan `qr-url-public.sh`: membuat tautan halaman QR untuk menautkan ulang akun WhatsApp. Tautan itu memuat secret, jadi jangan dibagikan atau ditempel di chat.
-
-### C. Tautkan Akun WhatsApp (Scan QR)
-
-Saat pertama kali dijalankan dengan state `qr_ready`, lakukan scan QR melalui salah satu cara berikut:
-- Terminal logs: scan QR ASCII yang tercetak di output console / `docker compose logs -f wa-service`.
-- Browser: buka `http://<SERVER_IP>:4000/qr?secret=<WA_WEBHOOK_SECRET>` (atau akses `/qr` dengan header `x-wa-webhook-secret`).
-- Di aplikasi WhatsApp ponsel: buka **Perangkat Tertaut** > **Tautkan Perangkat**, lalu arahkan kamera ke QR. Setelah scan pertama, Baileys akan melakukan reconnect otomatis (`515 restartRequired`) lalu masuk ke state `ready`.
-
-## Integrasi dengan Backend (`BE`)
-
-Atur variabel environment berikut pada repo Backend (`BE`) agar terhubung ke service ini:
-
-```env
-WA_WEBHOOK_URL=https://wa-bot.domainkamu.com/webhook/events
-WA_WEBHOOK_SECRET=<sama_dengan_WA_WEBHOOK_SECRET_di_WA-Service>
-WA_WEBHOOK_TIMEOUT_MS=8000
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose logs -f wa-service
 ```
 
-## Referensi API
+Detail konfigurasi `docker-compose.yml`:
+- Data autentikasi Baileys disimpan pada named volume `wa_auth_data:/app/.baileys_auth` agar sesi tetap aktif saat container di-restart atau di-rebuild.
+- Port `4000` hanya di-bind ke `127.0.0.1:${PORT:-4000}:4000`, sehingga layanan wajib diakses melalui reverse proxy di host yang sama agar tidak terbuka langsung ke internet.
+- Healthcheck Docker memanggil `http://127.0.0.1:4000/health` setiap `30s` (`timeout: 5s`, `retries: 3`, `start_period: 20s`); cek dengan `docker ps` (kolom `STATUS` menunjukkan `healthy`).
 
-### Ringkasan Endpoint
+### Opsi 2 - Host Lokal (Node.js 20+)
 
-| Method | Path | Autentikasi | Keterangan |
-| --- | --- | --- | --- |
-| `GET` | `/health` | Publik | Cek service aktif beserta `wa_state` dan `wa_ready` |
-| `GET` | `/status` | Header `x-wa-webhook-secret` atau `?secret=` | Detail status client WA (`state`, `ready`, `has_qr`, `qr_generated_at`, `connected_number`, `pending_queue_count`, `last_error`) |
-| `GET` | `/qr` | Header `x-wa-webhook-secret` atau `?secret=` | Halaman HTML berisi QR code (atau status sudah terhubung) |
-| `POST` | `/webhook/events` | Header `x-wa-webhook-secret` | Mengirim notifikasi terformat berdasarkan event dari `BE` |
-| `POST` | `/webhook/send` | Header `x-wa-webhook-secret` | Mengirim pesan teks kustom (`to`, `message`) |
-
-### Contoh Request `POST /webhook/events`
-
-Header wajib:
-```http
-Content-Type: application/json
-x-wa-webhook-secret: <WA_WEBHOOK_SECRET>
+```bash
+npm install
+cp .env.example .env
+npm run dev   # auto-reload via node --watch
+# atau
+npm start     # mode production
 ```
 
-Contoh payload event `adoption.ticket_created`:
+### Daftar Skrip NPM
+
+| Command | Fungsi |
+| :--- | :--- |
+| `npm start` | Menjalankan server (`node src/server.js`) |
+| `npm run dev` | Menjalankan server development dengan `node --watch src/server.js` |
+| `npm test` | Menjalankan seluruh unit & integration test (`vitest run`) |
+
+### Berkas yang Hanya Ada di Server Production
+
+Di VPS Oracle (`/opt/cuking-wa`) terdapat berkas operasional yang sengaja tidak dimasukkan ke repository karena berisi alamat atau secret server:
+
+- `Caddyfile`: reverse proxy HTTPS `wa.bilikkucing.com` ke `127.0.0.1:4000`, dijalankan oleh container `caddy-wa`.
+- `qr-url.sh` dan `qr-url-public.sh`: membuat tautan halaman QR untuk menautkan ulang akun WhatsApp. Tautan tersebut memuat secret, jadi jangan dibagikan atau ditempel di chat.
+
+### Menautkan Akun WhatsApp (Scan QR)
+
+Saat state berada pada `qr_ready`, tautkan akun WhatsApp melalui salah satu dari 3 cara berikut:
+1. **Dashboard Admin (`cuking-fe`)**: buka menu integrasi WhatsApp di dashboard admin yang memanggil `GET /api/v1/whatsapp/status` dan `POST /api/v1/whatsapp/reset` di `cuking-be` untuk menampilkan `qr_data_url` atau mereset sesi.
+2. **Browser (fallback langsung)**: buka `<WA_BASE_URL>/qr?secret=<WA_WEBHOOK_SECRET>` atau akses `/qr` dengan header `x-wa-webhook-secret`.
+3. **Terminal logs**: scan QR ASCII dari output console atau `docker compose logs -f wa-service`.
+
+Pada WhatsApp ponsel, buka **Perangkat Tertaut** > **Tautkan Perangkat** lalu pindai QR. Setelah pemindaian pertama, Baileys akan melakukan reconnect otomatis (`515 restartRequired`) lalu masuk ke state `ready`.
+
+---
+
+## 6. Konvensi API & Keamanan
+
+### Skema Autentikasi
+
+- **`GET /health`**: publik (tanpa autentikasi) untuk healthcheck Docker dan probe dari `cuking-be`.
+- **`GET /status` & `GET /qr`**: wajib header `x-wa-webhook-secret: <WA_WEBHOOK_SECRET>`, atau query `?secret=<WA_WEBHOOK_SECRET>` sebagai fallback khusus browser.
+- **`POST /session/reset`, `POST /webhook/events`, `POST /webhook/send`**: wajib header `x-wa-webhook-secret` (query string tidak diterima).
+- Perbandingan secret memakai `crypto.timingSafeEqual` pada `Buffer` untuk mencegah timing attack.
+
+### Keamanan HTTP, Shutdown, & Batasan
+
+- Helmet aktif dengan CSP (`defaultSrc: ["'self'"]`, `imgSrc: ["'self'", 'data:']`, `styleSrc: ["'self'", "'unsafe-inline'"]`) agar gambar QR Base64 dapat dirender tanpa melonggarkan kebijakan script.
+- Batas body JSON ditetapkan `256kb` (`express.json({ limit: '256kb' })`).
+- Server menangani sinyal `SIGINT` dan `SIGTERM` untuk menutup HTTP server lalu memanggil `waManager.destroy()`.
+- Batasan teknis: `@whiskeysockets/baileys` mengotomasi protokol WebSocket WhatsApp Web (bukan WhatsApp Business API resmi). Gunakan nomor khusus operasional admin/kafe dan pertahankan jeda `WA_SEND_DELAY_MS` untuk menekan risiko pemutusan sesi akibat pengiriman beruntun.
+
+### Format Response Seragam
+
 ```json
+{
+  "success": true,
+  "message": "Notifikasi WhatsApp berhasil dikirim.",
+  "data": { "...": "..." }
+}
+```
+
+### Kode Status HTTP
+
+| Kode | Arti | Kondisi Umum |
+| :---: | :--- | :--- |
+| `200` | OK | Request valid dan pesan, status, reset sesi, atau halaman QR berhasil diproses |
+| `400` | Bad Request | Field `event`/`message` kosong, nama `event` tidak dikenali, atau nomor `to` kosong/tidak valid |
+| `401` | Unauthorized | Header `x-wa-webhook-secret` (atau query `secret` pada `/status` & `/qr`) hilang atau tidak cocok |
+| `422` | Unprocessable Entity | Format nomor valid, tetapi `sock.onWhatsApp()` melaporkan nomor tidak terdaftar di WhatsApp |
+| `503` | Service Unavailable | `WA_WEBHOOK_SECRET` belum dikonfigurasi di server, atau client WhatsApp belum berstatus `ready` |
+
+---
+
+## 7. Referensi Lengkap Endpoint API
+
+### Daftar Endpoint
+
+| Method | Endpoint | Akses | Parameter / Body | Deskripsi & Perilaku |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | - | Mengembalikan status proses Express (`success`, `service`, `wa_state`, `wa_ready`). |
+| `GET` | `/status` | Secret (Header / `?secret=`) | - | Mengembalikan status client WA (`state`, `ready`, `has_qr`, `qr_data_url`, `qr_generated_at`, `connected_number`, `pending_queue_count`, `last_error`). `qr_data_url` berisi PNG Base64 hanya saat `!ready && qr`. |
+| `GET` | `/qr` | Secret (Header / `?secret=`) | - | Mengembalikan halaman HTML berisi gambar QR code, status sudah terhubung, atau pesan menunggu QR. |
+| `POST` | `/session/reset` | Secret (Header) | - | Logout socket aktif (jika `ready`), hapus `.baileys_auth/<WA_CLIENT_ID>`, reset state, dan jalankan `init()` ulang untuk menghasilkan QR baru. |
+| `POST` | `/webhook/events` | Secret (Header) | `event`, opsional `event_id`, `to`, `data` | Memformat event menggunakan salah satu dari 6 template rotasi lalu mengirimkannya lewat antrean FIFO. |
+| `POST` | `/webhook/send` | Secret (Header) | `message`, opsional `to` | Mengirim pesan teks bebas (di-trim) lewat antrean FIFO. |
+
+### Daftar Event `POST /webhook/events`
+
+| Nama Event | Pemicu di `cuking-be` | Field `data` yang Didukung |
+| :--- | :--- | :--- |
+| `feedback.negative` | Ulasan pelanggan bersentimen negatif | `customer_name`, `rating`, `sentiment_label`, `sentiment_confidence`, `comment` |
+| `adoption.ticket_created` | Pengajuan tiket adopsi baru | `ticket_code`, `cat_name`, `cat_code`, `applicant_name`, `whatsapp_number`, `city_or_address`, `readiness_level`, `risk_level` (`Red Flag`, `Perlu Konfirmasi`, `Aman`), `proposed_interview_date`, `proposed_interview_time`, `red_flag_reasons` |
+| `reservation.created` | Booking meja kafe baru | `reservation_code`, `customer_name`, `whatsapp_number`, `reservation_date`, `reservation_time`, `guest_count`, `table_area`, `special_requests` |
+
+<details>
+<summary>Contoh Response `GET /status` & `POST /session/reset`</summary>
+
+```json
+// GET /status (saat menunggu scan QR)
+{
+  "success": true,
+  "data": {
+    "state": "qr_ready",
+    "ready": false,
+    "has_qr": true,
+    "qr_data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg...",
+    "qr_generated_at": "2026-12-19T02:00:00.000Z",
+    "connected_number": null,
+    "pending_queue_count": 0,
+    "last_error": null
+  }
+}
+```
+
+```json
+// POST /session/reset
+{
+  "success": true,
+  "message": "Sesi WhatsApp berhasil direset. Tunggu beberapa detik hingga QR baru muncul.",
+  "data": {
+    "state": "initializing",
+    "ready": false,
+    "has_qr": false,
+    "qr_generated_at": null,
+    "connected_number": null
+  }
+}
+```
+</details>
+
+<details>
+<summary>Contoh Request & Response `POST /webhook/events` (`adoption.ticket_created`)</summary>
+
+```json
+// Request Body (Header: x-wa-webhook-secret: <WA_WEBHOOK_SECRET>)
 {
   "event_id": "evt-20261213-001",
   "event": "adoption.ticket_created",
@@ -190,8 +310,8 @@ Contoh payload event `adoption.ticket_created`:
 }
 ```
 
-Contoh respons sukses (`200 OK`):
 ```json
+// Response 200 OK
 {
   "success": true,
   "message": "Notifikasi WhatsApp berhasil dikirim.",
@@ -203,57 +323,75 @@ Contoh respons sukses (`200 OK`):
   }
 }
 ```
+</details>
 
-Contoh uji cepat via `curl` ke `/webhook/send`:
+<details>
+<summary>Contoh Uji Cepat `POST /webhook/send` via `curl`</summary>
+
 ```bash
-curl -X POST http://localhost:4000/webhook/send \
+curl -X POST http://127.0.0.1:4000/webhook/send \
   -H "Content-Type: application/json" \
   -H "x-wa-webhook-secret: <WA_WEBHOOK_SECRET>" \
   -d '{"to":"081234567890","message":"Tes koneksi WA-Service Bilik Kucing"}'
 ```
+</details>
 
-### Kode Status HTTP
+---
 
-| Status | Kondisi |
-| --- | --- |
-| `200` | Request valid dan pesan / halaman QR / status berhasil diproses |
-| `400` | Field `event` atau `message` kosong, nama `event` tidak dikenali, atau nomor `to` tidak valid / kosong |
-| `401` | Header `x-wa-webhook-secret` (atau query `secret`) tidak ada atau tidak cocok |
-| `422` | Nomor tujuan valid secara format, tetapi tidak terdaftar di WhatsApp (`onWhatsApp`) |
-| `503` | `WA_WEBHOOK_SECRET` belum dikonfigurasi di server, atau client WhatsApp belum berstatus `ready` |
+## 8. Kontrak Integrasi dengan `cuking-be` & `cuking-fe`
 
-## Pengujian (Testing)
+Konfigurasi environment wajib pada repository `cuking-be`:
 
-Pengujian otomatis ditulis menggunakan Vitest dan Supertest di `tests/webhook.test.js`. Karena `createApp()` menerima `waManager` melalui dependency injection dan `WhatsAppClientManager` mendukung mock socket, seluruh test berjalan cepat tanpa koneksi WhatsApp aktif.
+```env
+WA_WEBHOOK_URL=https://wa.bilikkucing.com/webhook/events
+WA_WEBHOOK_SECRET=<sama_dengan_WA_WEBHOOK_SECRET_di_cuking-wa>
+WA_WEBHOOK_TIMEOUT_MS=8000
+```
+
+Di `cuking-be` (`src/utils/waWebhook.js`), base URL dihitung otomatis dengan menghapus suffix `/webhook` dari `WA_WEBHOOK_URL`. Pemetaan endpoint antara `cuking-be` dan `cuking-wa`:
+
+| Endpoint / Aksi di `cuking-be` | Akses di `cuking-be` | Target di `cuking-wa` | Keterangan |
+| :--- | :--- | :--- | :--- |
+| `GET /api/v1/health` | Public | `GET /health` | Probe kesehatan layanan WA (`connected` / `degraded` / `disconnected` / `unconfigured`). |
+| `GET /api/v1/whatsapp/status` | **Admin Only** | `GET /status` | Dipolling `cuking-fe` untuk menampilkan status sesi dan `qr_data_url`. |
+| `POST /api/v1/whatsapp/reset` | **Admin Only** | `POST /session/reset` | Tombol putuskan/ganti nomor atau reset sesi dari Dashboard Admin. |
+| `POST /api/v1/whatsapp/test` | **Admin Only** | `POST /webhook/send` | Kirim pesan tes dari Dashboard Admin (default tujuan `site_settings.whatsapp_number`). |
+| Outbound alert (queue BullMQ) | Internal BE | `POST /webhook/events` | Dispatch `feedback.negative`, `adoption.ticket_created` (default `adoption_whatsapp_number` lalu `whatsapp_number`), dan `reservation.created`. |
+
+---
+
+## 9. Pengujian (Testing)
+
+Seluruh unit dan integration test berada di `tests/webhook.test.js` dan berjalan terisolasi tanpa koneksi WhatsApp aktif karena `createApp()` menerima mock `waManager` dan `WhatsAppClientManager` mendukung mock socket.
 
 ```bash
 npm test
 ```
 
-Cakupan test saat ini (11 test cases):
-- Normalisasi nomor lokal (`08xx`, `+62`, `@c.us` ke `@s.whatsapp.net`, dan `@g.us`) serta penolakan nomor tidak valid
-- Pemformatan seluruh 3 event (`feedback.negative`, `adoption.ticket_created`, `reservation.created`) di semua 6 variasi template per event, rotasi anti-duplikat berurutan, dan penolakan event tidak dikenal
-- Penolakan `401` saat secret webhook kosong atau salah
-- Pengiriman event valid menggunakan `WA_DEFAULT_ADMIN_NUMBER` fallback
-- Routing `adoption.*` ke `WA_DEFAULT_ADOPTION_NUMBER` dan override field `to`
+Cakupan saat ini (**1 test suite / 14 tests**):
+- Normalisasi nomor lokal (`08xx`, `+62`, `@c.us` ke `@s.whatsapp.net`, `@g.us`) dan penolakan nomor tidak valid
+- Pemformatan 3 event (`feedback.negative`, `adoption.ticket_created`, `reservation.created`) di semua 6 variasi template unik per event serta penolakan event tidak dikenal
+- Rotasi template acak yang tidak mengulang template identik dua kali berturut-turut
+- Penolakan `401` saat secret webhook hilang atau salah pada `/webhook/events` dan `/session/reset`
+- Pengiriman event valid menggunakan fallback `WA_DEFAULT_ADMIN_NUMBER`
+- Routing event `adoption.*` ke `WA_DEFAULT_ADOPTION_NUMBER` dan override field `to`
 - Pembelokan seluruh pesan keluar ke `WA_DEBUG_OVERRIDE_TO` saat mode debug aktif
-- Rendering halaman HTML `/qr` dengan QR payload dalam format base64 PNG
+- Rendering halaman HTML `/qr` dengan payload QR base64 PNG
+- Penyertaan `qr_data_url` di `GET /status` hanya saat status menunggu scan QR (`null` saat `ready`)
+- Proteksi secret dan pemanggilan `waManager.resetSession()` pada `POST /session/reset`
 - Respons `503` ketika client WhatsApp belum berstatus `ready`
-- Antrean pengiriman serial FIFO pada `WhatsAppClientManager` agar pesan paralel tetap berurutan dan tidak macet saat satu pengiriman gagal
-- Penolakan `422` ketika `sock.onWhatsApp` melaporkan nomor tujuan tidak terdaftar
+- Antrean pengiriman serial FIFO pada `WhatsAppClientManager` (tetap berurutan dan tidak macet saat satu pengiriman gagal)
+- Penolakan `422` ketika `sock.onWhatsApp()` melaporkan nomor tujuan tidak terdaftar
+- Alur `WhatsAppClientManager.resetSession()`: logout socket lama, hapus folder auth, reset state, dan panggil `init()` ulang
 
-## Keamanan, Operasional, dan Batasan
+---
 
-- Validasi secret menggunakan `crypto.timingSafeEqual` untuk mencegah timing attack, dengan batas payload JSON `256kb` dan header keamanan dari `helmet` (termasuk CSP untuk halaman QR).
-- Shutdown server menangani sinyal `SIGINT` dan `SIGTERM` untuk menutup HTTP server serta memanggil `waManager.destroy()` secara bersih.
-- Batasan teknis: `@whiskeysockets/baileys` menggunakan protokol WebSocket WhatsApp Web (bukan WhatsApp Business API resmi). Disarankan memakai nomor WhatsApp khusus operasional kafe atau notifikasi admin dan menjaga `WA_SEND_DELAY_MS` tetap aktif untuk mengurangi risiko pemutusan sesi akibat pengiriman beruntun.
-
-## Troubleshooting
+## 10. Troubleshooting
 
 | Gejala / Pesan Error | Penyebab | Solusi |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | `503 WA_WEBHOOK_SECRET belum dikonfigurasi di server.` | Variabel `WA_WEBHOOK_SECRET` kosong di `.env` | Isi `WA_WEBHOOK_SECRET` minimal 32 karakter lalu restart service |
-| `401 Invalid or missing webhook secret.` | Nilai `x-wa-webhook-secret` tidak sama dengan `.env` | Samakan `WA_WEBHOOK_SECRET` di `WA-Service` dan `BE` |
-| `503 WhatsApp client belum siap (state: qr_ready / initializing / disconnected)` | QR belum di-scan atau koneksi WebSocket sedang menyambung ulang | Cek `GET /status`, lalu scan QR lewat `GET /qr` atau log terminal |
-| `state: auth_failure` setelah logout dari ponsel | Perangkat tertaut dihapus dari WhatsApp utama (`DisconnectReason.loggedOut`) | Hapus folder sesi di `.baileys_auth/<WA_CLIENT_ID>` lalu restart dan scan QR ulang |
-| `422 Nomor ... tidak terdaftar di WhatsApp` | Nomor tujuan tidak aktif di WhatsApp | Periksa nomor pada payload `to`, `WA_DEFAULT_ADMIN_NUMBER`, atau `WA_DEFAULT_ADOPTION_NUMBER` |
+| `401 Invalid or missing webhook secret.` | Nilai `x-wa-webhook-secret` tidak sama dengan `.env` | Samakan `WA_WEBHOOK_SECRET` di `cuking-wa` dan `cuking-be` |
+| `503 WhatsApp client belum siap (state: qr_ready / initializing / disconnected)` | QR belum di-scan atau koneksi WebSocket sedang menyambung ulang | Cek `GET /status` (atau panel WA di Dashboard Admin), lalu scan QR |
+| `state: auth_failure` setelah logout dari ponsel | Perangkat tertaut dihapus dari WhatsApp utama (`DisconnectReason.loggedOut`) | Klik reset sesi di Dashboard Admin (`POST /session/reset`), atau hapus `.baileys_auth/<WA_CLIENT_ID>` lalu restart & scan QR ulang |
+| `422 Nomor ... tidak terdaftar di WhatsApp` | Nomor tujuan tidak aktif di WhatsApp | Periksa nomor pada payload `to`, `site_settings`, `WA_DEFAULT_ADMIN_NUMBER`, atau `WA_DEFAULT_ADOPTION_NUMBER` |
